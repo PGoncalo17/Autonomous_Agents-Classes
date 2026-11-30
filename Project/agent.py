@@ -63,12 +63,6 @@ llm = ChatOllama(model=model,
                 client_kwargs={"headers": {"Authorization": f"Bearer {api_key}"}}
                 )
 
-embeddings = OllamaEmbeddings(
-    model="nomic-embed-text:latest",
-    base_url=base_url,
-    num_ctx=2048, 
-    client_kwargs={"headers": {"Authorization": f"Bearer {api_key}"}}
-)
 
 # Extra: Decision model to classify and select the best options/tools
 router_llm = ChatOllama(
@@ -101,8 +95,8 @@ def _compact_memories(memories: list[str], threshold: int = 8) -> list[str]:
         "Output ONLY a valid JSON list of strings."
     )
     try:
-        res = llm.invoke([SystemMessage(content=prompt), HumaneMessage(content=json.dumps(memories, ensure_asciii=False))])
-        raw = str(res.content).strp()
+        res = llm.invoke([SystemMessage(content=prompt), HumanMessage(content=json.dumps(memories, ensure_asciii=False))])
+        raw = str(res.content).strip()
         if raw.startswith("'''"):
             raw = raw.strip("'").replace("json", "", 1).strip()
         compacted = json.loads(raw)
@@ -154,6 +148,12 @@ def tavily_search(query: str) -> str:
 
     return str(results)
 
+embeddings = OllamaEmbeddings(
+    model="nomic-embed-text:latest",
+    base_url=base_url,
+    num_ctx=2048, 
+    client_kwargs={"headers": {"Authorization": f"Bearer {api_key}"}}
+)
 
 COLLECTION_NAME = "knowledge_base"
 

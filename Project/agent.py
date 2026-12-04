@@ -1,10 +1,9 @@
-# DO NOT CHANGE THE NAME OF THIS FILE
 import os
 from pathlib import Path
 from dotenv import load_dotenv
 import json
 
-from langchain_ollama import ChatOllama
+from langchain_ollama import ChatOllama, OllamaEmbeddings
 
 from langchain_core.messages import SystemMessage, HumanMessage, AIMessage
 from langgraph.graph import START, StateGraph, MessagesState, END
@@ -17,21 +16,19 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 
 from langchain_core.documents import Document
 from langchain_chroma import Chroma
-from langchain_ollama import OllamaEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langchain_core.tools import tool
 
 
-# THE FOLLOWING TWO LINES SHOULD NOT BE CHANGED.
-# All generated files by your agent should be stored in a folder given by this
-# STORAGE_DIR environmental parameter.
-# Your agent should use the session ID given by the environment parameter
-# SESSION_ID to select conversation memory.
 load_dotenv()
 
+# All generated files by the agent are stored in a folder given by this STORAGE_DIR environmental parameter.
+# The agent uses the session ID given by the environment parameter
+# SESSION_ID to select conversation memory.
 STORAGE_DIR = Path(os.environ.get("AGENT_STORAGE_DIR", "./agent_data")).resolve()
 SESSION_ID = os.environ.get("AGENT_SESSION_ID", "default")
 
+# --- GETTERS --- #
 def _get_storage_dir() -> Path:
     path = Path(os.environ.get("AGENT_STORAGE_DIR", str(STORAGE_DIR))).resolve()
     path.mkdir(parents=True, exist_ok=True)
@@ -50,6 +47,7 @@ def _get_chroma_dir() -> str:
     return str(_get_storage_dir() / "chroma_db")
 
 
+# --- LANGUAGE MODEL --- #
 base_url = os.environ["OLLAMA_BASE_URL"]
 api_key = os.environ["OLLAMA_API_KEY"]
 model = os.environ["OLLAMA_MODEL"]
@@ -64,7 +62,7 @@ llm = ChatOllama(model=model,
                 )
 
 
-# Extra: Decision model to classify and select the best options/tools
+# --- (EXTRA:) DECISION MODEL TO CLASSIFY AND SELECT THE BEST OPTIONS/TOOLS --- #
 router_llm = ChatOllama(
     model="tev1:4b",
     base_url=base_url,
@@ -83,7 +81,7 @@ def _load_user_memories() -> list[str]:
     except Exception:
         return []
 
-# Extra: compacts user memories
+# --- (EXTRA:) COMPACTS USER MEMORIES --- #
 def _compact_memories(memories: list[str], threshold: int = 8) -> list[str]:
     """Compacts presistent memory when threshold is reached"""
     if len(memories) <= threshold:
@@ -95,10 +93,10 @@ def _compact_memories(memories: list[str], threshold: int = 8) -> list[str]:
         "Output ONLY a valid JSON list of strings."
     )
     try:
-        res = llm.invoke([SystemMessage(content=prompt), HumanMessage(content=json.dumps(memories, ensure_asciii=False))])
+        res = llm.invoke([SystemMessage(content=prompt), HumanMessage(content=json.dumps(memories, ensure_ascii=False))])
         raw = str(res.content).strip()
-        if raw.startswith("'''"):
-            raw = raw.strip("'").replace("json", "", 1).strip()
+        if raw.startswith("```"):
+            raw = raw.strip("`").replace("json", "", 1).strip()
         compacted = json.loads(raw)
         if isinstance(compacted, list) and compacted:
             return [str(f).strip() for f in compacted if str(f).strip()]
@@ -188,7 +186,7 @@ llm_with_tools = llm.bind_tools(tools)
 
 
 
-# System prompt with security guardrails against direct and indirect prompt injection
+# --- SYSTEM INSTRUCTIONS --- #
 SYSTEM_PROMPT = """You are a helpful, accurate, and secure AI assistant. Your primary goal is to assist the user by leveraging your conversation history, persistent long-term memory, a local Retrieval-Augmented Generation (RAG) knowledge base, and web search tools.
 
 ### CORE OPERATIONAL RULES
@@ -214,6 +212,7 @@ SYSTEM_PROMPT = """You are a helpful, accurate, and secure AI assistant. Your pr
 - Be concise, objective, and well-structured."""
 
 
+# --- (EXTRA:) DECISION MODEL TO CLASSIFY AND SELECT THE BEST OPTIONS/TOOLS --- #
 class AgentState(MessagesState):
     route: str
 
@@ -291,8 +290,9 @@ graph.add_conditional_edges("agent", tools_condition)
 graph.add_edge("tools", "agent")
 
 
+# --- CONVERSATIONAL INTERFACE --- #
 def chat():
-    print("\nAgent: Hello! I am your personal agent, what can I do for you today? (Type 'exit' to quit, '/reset' to clear history, '/ingest file.txt' to ingest files).")
+    print("\nAgent: Hello! I am your personal agent, what can I do for you today? (Type 'exit' to quit, '/reset' to clear history, '/ingest <folder>' to ingest files).")
 
     while(True):
         user_input = input("You: ").strip()
@@ -319,20 +319,8 @@ def chat():
         print(f"Agent: {response}\n")
 
 
+# --- CONVERSATION HISTORY --- #
 def answer(prompt: str) -> str:
-    """Return the final answer to ONE user message, as a nonempty string.
-
-    Implement your final agent features here. Repeated calls in the same process
-    should be considered to belong to the same conversation. Save durable memory
-    before returning and restore it on the next launch with the same STORAGE_DIR
-    and SESSION_ID.
-
-    Do not call input(), return a generator, or require the caller to supply
-    history. Raise an exception on failure instead of returning an error as an
-    apparently successful answer. Printing diagnostic logs is allowed.
-    """
-
-    # YOUR IMPLEMENTATION STARTS HERE.
     if not prompt or not prompt.strip():
         raise ValueError("Prompt cannot be empty")
         
@@ -350,13 +338,6 @@ def answer(prompt: str) -> str:
 
 
 def reset() -> None:
-    """Clear all the conversation history memory; return None.
-
-    A call to this function should only delete the conversation history.
-    The document index (RAG) should be maintained.
-    """
-
-    # YOUR IMPLEMENTATION STARTS HERE.
     with SqliteSaver.from_conn_string(_get_db_path()) as memory:
         memory.delete_thread(_get_session_id())
 
@@ -367,21 +348,8 @@ def reset() -> None:
     return None
 
 
+# --- INGESTION AND INDEXING --- #
 def ingest(folder: str) -> int:
-    """Replace the shared knowledge base using documents in this folder.
-
-    `folder` is an absolute path to a read-only source folder. Required baseline:
-    recursively load UTF-8 .txt files. Additional formats are optional. Do not
-    modify the originals. Finish loading, splitting, embedding, indexing, and
-    saving before returning the number of successfully indexed SOURCE FILES
-    (not chunks). The saved index must survive process restart. Repeating this
-    call replaces the old collection without duplicating documents and must not
-    delete conversation memory. Raise an exception on failure. An empty folder
-    returns 0 and replaces the index with an empty collection.
-
-    File discovery and text loading are provided below. Complete the processing
-    and persistence section before this function can report successful ingestion.
-    """
     source_folder = Path(folder).expanduser().resolve(strict=True)
     if not source_folder.is_dir():
         raise NotADirectoryError(f"Expected a document folder: {source_folder}")
@@ -406,8 +374,6 @@ def ingest(folder: str) -> int:
             "source": path.relative_to(source_folder).as_posix(),
         })
 
-    # YOUR IMPLEMENTATION STARTS HERE.
-
     vectorstore = _get_vectorstore()
     try:
         vectorstore.delete_collection()
@@ -421,37 +387,28 @@ def ingest(folder: str) -> int:
 
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=500, chunk_overlap=50)
     all_chunks = []
+    indexed_files = 0
 
     for doc in documents:
         if not doc["text"].strip():
             continue
         chunks = text_splitter.split_text(doc["text"])
-        for chunk in chunks:
-            all_chunks.append(
-                Document(
-                    page_content=chunk,
-                    metadata={"source": doc["source"]}
+        if chunks:
+            indexed_files += 1
+            for chunk in chunks:
+                all_chunks.append(
+                    Document(
+                        page_content=chunk,
+                        metadata={"source": doc["source"]}
+                    )
                 )
-            )
 
     if all_chunks:
         vectorstore.add_documents(all_chunks)
 
-    return len(documents)
+    return indexed_files
 
-    # `documents` now contains one dictionary per source file, for example:
-    # {"text": "I started a new project called ...", "source": "projects/new_project.txt"}
-    #
-    # 1. Prepare a replacement document index beneath STORAGE_DIR.
-    # 2. For each document in `documents`, process document["text"], split it
-    #    into chunks, generate embeddings, and store the chunks/embeddings.
-    #    Include document["source"] into each chunk's metadata for citations.
-    # 3. Persist the finished index so another process can reopen it. Replace
-    #    the previous collection, including when `documents` is empty, without
-    #    erasing conversation memory. Do not append duplicate collections.
-    # 4. Only after successful indexing, replace the exception below with:
-    #    return len(documents)
-    
+   
 
 
 if __name__ == "__main__":
